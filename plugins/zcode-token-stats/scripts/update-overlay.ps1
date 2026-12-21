@@ -1,12 +1,11 @@
 ﻿# ZCode Token Stats update helper.
 # Check / install / uninstall the direct SQLite overlay via GitHub releases.
-# Never creates resident processes; -WaitForExit spawns a one-shot waiter that
-# exits right after the install finishes.
+# Never creates resident processes. ZCode ends every process it started when it
+# quits, so an install can only run from a process started outside ZCode.
 param(
   [switch]$Check,
   [switch]$Install,
   [switch]$Uninstall,
-  [switch]$WaitForExit,
   [switch]$NoPause
 )
 $ErrorActionPreference = 'Stop'
@@ -125,6 +124,14 @@ try {
   }
 
   if ($Install) {
+    # Nothing started from inside ZCode outlives it, so refuse up front instead
+    # of downloading a package that could not be installed.
+    if (Test-ZCodeRunning) {
+      Write-Host 'ZCode 正在运行，未修改任何文件。' -ForegroundColor Yellow
+      Write-Host '请保存工作并完全退出 ZCode，然后从 ZCode 之外运行本脚本的 -Install，或运行安装包里的 安装.cmd。'
+      Write-Host '也可以改用安装包里的 启动 ZCode.cmd 打开 ZCode，它会在启动前自动补装统计胶囊。'
+      exit 0
+    }
     $latest = Get-LatestRelease
     $latestVersion = ($latest.tag_name -replace '^v', '')
     $zipAsset = $latest.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
@@ -147,28 +154,6 @@ try {
     $packageDir = Get-ChildItem -LiteralPath $extractRoot -Directory | Select-Object -First 1
     $installer = Join-Path $packageDir.FullName '_internal\install.ps1'
     if (-not (Test-Path -LiteralPath $installer)) { throw '发布包缺少 _internal\install.ps1。' }
-
-    if (Test-ZCodeRunning) {
-      if ($WaitForExit) {
-        $log = Join-Path $StampRoot 'update-overlay.log'
-        New-Item -ItemType Directory -Path $StampRoot -Force | Out-Null
-        # The waiter owns $work: it installs from the already-verified package
-        # and removes $work afterwards, so the temp files never outlive it.
-        $waiter = "while (Get-Process -Name ZCode -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 5 }`n" +
-                  "try { powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$installer`" -Action apply -NoPause *> `"$log`" } catch { \$_ | Out-File `"$log`" }`n" +
-                  "Remove-Item -LiteralPath '$work' -Recurse -Force -ErrorAction SilentlyContinue"
-        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-Command', $waiter) -WindowStyle Hidden
-        Write-Host 'ZCode 正在运行：已挂一次性等待任务，ZCode 完全退出后自动安装（仅运行一次，安装完即退出并清理临时文件）。'
-        Write-Host ("日志： " + $log)
-        Write-Host '安装完成后请重新打开 ZCode。'
-        # Do not touch $work here — the running waiter still needs it.
-        exit 0
-      } else {
-        Write-Host 'ZCode 正在运行，未修改任何文件。' -ForegroundColor Yellow
-        Write-Host '请完全退出 ZCode（包括托盘）后重新运行 -Install；或加 -WaitForExit 等待退出后自动安装。'
-      }
-      exit 0
-    }
 
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Action apply -NoPause
     if ($LASTEXITCODE -ne 0) { throw ("安装器退出码 " + $LASTEXITCODE) }
@@ -208,7 +193,7 @@ try {
     exit 0
   }
 
-  Write-Host '用法： update-overlay.ps1 -Check | -Install [-WaitForExit] | -Uninstall'
+  Write-Host '用法： update-overlay.ps1 -Check | -Install | -Uninstall'
   exit 1
 } catch {
   Write-Host ('错误： ' + $_.Exception.Message) -ForegroundColor Red

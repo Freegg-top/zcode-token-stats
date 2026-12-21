@@ -6,7 +6,7 @@
     {
       "name": "zcode-token-stats",
       "source": "./plugins/zcode-token-stats",
-      "version": "2.0.6",
+      "version": "1.1.0",
       "displayName": "ZCode Token Stats",
       "displayName_i18n": { "zh-CN": "ZCode Token 统计" },
       "description": "Install, update check, and uninstall for the ZCode composer token statistics pills (direct SQLite architecture; modifies app.asar and requires a full ZCode restart to take effect).",

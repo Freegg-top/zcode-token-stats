@@ -13,14 +13,14 @@ description: 安装或更新 ZCode Token 统计胶囊（direct SQLite 架构）
    ```
 
 2. 如果已安装且已是最新版本：告知无需操作，结束。
-3. 如果未安装或有更新，运行安装：
+3. 如果未安装或有更新，说明安装无法在 ZCode 运行期间完成：ZCode 退出时会结束它启动的全部进程，所以从会话里发起的安装或“等待 ZCode 退出后再装”的进程都不会生效。请用户二选一：
+   - 保存工作并完全退出 ZCode，然后在 ZCode 之外运行安装包里的 `安装.cmd`；或在普通的 PowerShell 窗口里运行：
 
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/scripts/update-overlay.ps1" -Install
-   ```
+     ```powershell
+     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/scripts/update-overlay.ps1" -Install
+     ```
 
-4. 按脚本输出分支处理：
-   - **安装成功**：提醒用户完全退出 ZCode（包括托盘）后重新打开；胶囊出现在输入框工具栏，展开面板在胶囊上方。
-   - **提示 ZCode 正在运行**：询问用户是否现在退出 ZCode。用户同意并明确要求等待时，可改用 `-Install -WaitForExit`（ZCode 退出后自动安装一次，一次性进程，装完即退出）；否则请用户手动完全退出 ZCode 后再运行一次第 3 步。
-   - **下载或校验失败**：展示脚本的错误输出，检查网络后最多重试一次，仍失败则建议用户从 https://github.com/Freegg-top/zcode-token-stats/releases 手动下载。
-5. 不要在用户未确认的情况下关闭或重启 ZCode。
+   - 以后通过安装包里的 `启动 ZCode.cmd` 打开 ZCode：它在 ZCode 未运行时先检查并补装统计胶囊，再启动 ZCode。
+4. 用户重新打开 ZCode 后，再运行一次第 1 步确认已安装。胶囊出现在输入框工具栏，展开面板在胶囊上方。
+5. 从 https://github.com/Freegg-top/zcode-token-stats/releases 可手动下载安装包；下载或校验失败时，检查网络后最多重试一次。
+6. 不要在用户未确认的情况下关闭或重启 ZCode，也不要从会话里派生等待 ZCode 退出的进程。

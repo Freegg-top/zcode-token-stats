@@ -74,6 +74,6 @@ try {
     if ($text.Contains('token-speed-indicator')) { exit 0 }
   }
   if (-not $sawAnyBundle) { exit 0 }
-  Write-Output 'ZCode Token 统计：当前 ZCode 未检测到注入（可能刚升级覆盖了 app.asar）。需要恢复时运行 /install-overlay。'
+  Write-Output 'ZCode Token 统计：当前 ZCode 未检测到统计胶囊（可能刚升级覆盖了 app.asar）。ZCode 退出时会结束它启动的全部进程，无法在 ZCode 内部自动修复。请保存工作并完全退出 ZCode，然后运行安装包里的 安装.cmd；或通过安装包里的 启动 ZCode.cmd 打开 ZCode，它会在启动前自动补装。'
 } catch { }
 exit 0

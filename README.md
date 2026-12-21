@@ -75,8 +75,9 @@ node patch.js remove
 
 1. 打开 **插件市场（Plugin Marketplace）→ 添加 → 添加插件市场**，粘贴仓库地址 `https://github.com/Freegg-top/zcode-token-stats`。
 2. 在市场列表中安装 **ZCode Token 统计**（zcode-token-stats）。
-3. 安装插件后**无需手动操作**：每次会话启动时自动检测注入状态；若缺失（首次安装或 ZCode 升级覆盖），在你完全退出 ZCode 时自动完成注入、校验并重启 ZCode，日志见 `%LOCALAPPDATA%\ZCodeTokenStats\auto-apply.log`。不希望自动重启时，给 hooks.json 里该 hook 加 `-NoRelaunch` 参数即可（注入仍会完成，下次手动打开生效）。
-4. 也可在新会话手动运行 `/install-overlay` 安装或升级；若 GitHub 源无法添加，先 `git clone` 本仓库，再以仓库根目录（`marketplace.json` 所在目录）作为市场根添加。
+3. 安装插件后，每次会话启动时会自动检测统计胶囊是否还在，缺失时（首次安装或 ZCode 升级覆盖）给出恢复提示。检测只读，不启动任何进程：ZCode 退出时会结束它启动的全部进程，无法从 ZCode 内部在退出后补装。
+4. 恢复方式二选一：完全退出 ZCode 后运行安装包里的 `安装.cmd`；或通过安装包里的 `启动 ZCode.cmd` 打开 ZCode，它会在启动前自动补装。
+5. 也可在新会话运行 `/install-overlay` 查看状态和恢复步骤；若 GitHub 源无法添加，先 `git clone` 本仓库，再以仓库根目录（`marketplace.json` 所在目录）作为市场根添加。
 
 ## 界面预览
 
@@ -110,6 +111,8 @@ node --experimental-vm-modules test-dsh.cjs
 ## 手动更新模式
 
 本工具不包含自动维护任务、常驻脚本或登录启动项。ZCode 更新后重新运行 `install.cmd` 选择 `[1] 安装 / 更新` 即可；卸载会恢复备份。
+
+发行包（Release 压缩包）里还有一个 `启动 ZCode.cmd`：它在 ZCode 未运行时先检查统计胶囊，只在缺失时补装，然后打开 ZCode。用它代替原来的 ZCode 快捷方式，ZCode 升级后打开即自动修复。补装必须在 ZCode 之外进行，因为 ZCode 退出时会结束它启动的全部进程。
 
 ## 备份与恢复
 
