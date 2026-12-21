@@ -7,6 +7,8 @@ function ZTP({sessionId:n}){
     window.__ztsSessionId=n;
     let readContext=()=>{
       try {
+        let max=Number(document.querySelector(`[data-usage-max]`)?.getAttribute?.(`data-usage-max`)||``);
+        if(max>0){window.__ztsContextWindow=max;return}
         let el=[...document.querySelectorAll(`button,[role="button"]`)].find(node=>/上下文已用|context/i.test(node.getAttribute?.(`aria-label`)||node.textContent||``));
         let match=el&&(/总量\s*([\d,]+)/u.exec(el.textContent||``)||[]);
         if(match)window.__ztsContextWindow=Number(match[1].replace(/,/g,``));

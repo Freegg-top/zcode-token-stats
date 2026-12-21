@@ -1,8 +1,9 @@
 ﻿param(
-  [ValidateSet('menu', 'apply', 'remove', 'check')]
+  [ValidateSet('menu', 'apply', 'remove', 'check', 'ensure')]
   [string]$Action = 'menu',
   [string]$ZCodePath = '',
-  [switch]$NoPause
+  [switch]$NoPause,
+  [switch]$Relaunch   # start ZCode again after installing or removing
 )
 
 $ErrorActionPreference = 'Stop'
@@ -199,8 +200,7 @@ function Write-Section([string]$Title) {
   Write-Host '  ------------------------------------' -ForegroundColor DarkGray
 }
 
-function Invoke-Check([string]$Exe, [string]$Asar) {
-  Write-Host '  正在检查当前状态...' -ForegroundColor DarkGray
+function Get-OverlayState([string]$Exe, [string]$Asar) {
   $result = Invoke-PatchCaptured $Exe 'check' $Asar
   if ($result.Code -ne 0) {
     if ($result.Text) { Write-Host $result.Text -ForegroundColor DarkGray }
@@ -208,19 +208,44 @@ function Invoke-Check([string]$Exe, [string]$Asar) {
   }
   $status = $null
   try { $status = $result.Text | ConvertFrom-Json } catch {}
-  if (-not $status) {
-    Write-Host $result.Text
-    return
-  }
+  if (-not $status) { Write-Host $result.Text }
+  return $status
+}
+
+function Show-OverlayState($Status) {
+  if (-not $Status) { return }
   Write-Section '当前状态'
-  $patched = if ($status.patched) { '已安装' } else { '未安装' }
-  Write-Host ('  渲染补丁    ' + $patched) -ForegroundColor $(if ($status.patched) { 'Green' } else { 'Yellow' })
-  Write-Host ('  SQLite 数据层  ' + $(if ($status.patched) { '已启用' } else { '未启用' })) -ForegroundColor $(if ($status.patched) { 'Green' } else { 'Yellow' })
-  Write-Host ('  后台兼容补丁  ' + $(if ($status.cliPatched) { '保留' } else { '未安装（direct 模式）' })) -ForegroundColor DarkGray
-  Write-Host ('  自动适配    ' + $(if ($status.autoAdaptable) { '支持' } else { '不支持' }))
-  if ($status.component) { Write-Host ('  组件标识    ' + $status.component) -ForegroundColor DarkGray }
+  Write-Host ('  渲染补丁    ' + $(if ($Status.patched) { '已安装' } else { '未安装' })) -ForegroundColor $(if ($Status.patched) { 'Green' } else { 'Yellow' })
+  Write-Host ('  SQLite 数据层  ' + $(if ($Status.patched) { '已启用' } else { '未启用' })) -ForegroundColor $(if ($Status.patched) { 'Green' } else { 'Yellow' })
+  Write-Host ('  后台兼容补丁  ' + $(if ($Status.cliPatched) { '保留' } else { '未安装（direct 模式）' })) -ForegroundColor DarkGray
+  Write-Host ('  自动适配    ' + $(if ($Status.autoAdaptable) { '支持' } else { '不支持' }))
+  if ($Status.component) { Write-Host ('  组件标识    ' + $Status.component) -ForegroundColor DarkGray }
   Write-Host ''
   Write-Host '  检查完成。' -ForegroundColor Green
+}
+
+function Invoke-Check([string]$Exe, [string]$Asar) {
+  Write-Host '  正在检查当前状态...' -ForegroundColor DarkGray
+  Show-OverlayState (Get-OverlayState $Exe $Asar)
+}
+
+function Invoke-Ensure([string]$Exe, [string]$Asar) {
+  # Entry point of the launcher: repair the overlay while ZCode is closed, then open it.
+  # ZCode ends every process it started when it quits, so the repair has to come from
+  # outside; the launcher is that outside process.
+  if (@(Get-Process -Name ZCode -ErrorAction SilentlyContinue).Count -gt 0) {
+    Write-Host '  ZCode 正在运行，直接打开。' -ForegroundColor DarkGray
+    Start-Process -FilePath $Exe
+    return
+  }
+  $status = Get-OverlayState $Exe $Asar
+  if ($status -and $status.patched) {
+    Write-Host '  统计胶囊已注入，无需处理。' -ForegroundColor Green
+  } else {
+    Invoke-ApplyRemove $Exe $Asar 'apply'
+  }
+  Start-Process -FilePath $Exe
+  Write-Host '  已重新打开 ZCode。' -ForegroundColor Gray
 }
 
 function Invoke-ApplyRemove([string]$Exe, [string]$Asar, [string]$Operation) {
@@ -240,19 +265,25 @@ function Invoke-ApplyRemove([string]$Exe, [string]$Asar, [string]$Operation) {
   Write-Host ''
   if ($Operation -eq 'apply') {
     Write-Host '  ✓ 安装完成' -ForegroundColor Green
-    Write-Host '    请完全退出并重新打开 ZCode。' -ForegroundColor Gray
   } else {
     Remove-DirectRuntime
     Write-Host '  ✓ 卸载完成' -ForegroundColor Green
-    Write-Host '    已恢复原始文件，请重新打开 ZCode。' -ForegroundColor Gray
+    Write-Host '    已恢复原始文件。' -ForegroundColor Gray
   }
-  Write-Host '    安装器不会自动启动或关闭 ZCode。' -ForegroundColor DarkGray
+  # The patched files only load when ZCode starts, so offer to start it.
+  if ($Relaunch) {
+    Start-Process -FilePath $Exe
+    Write-Host '    已重新打开 ZCode。' -ForegroundColor Gray
+  } elseif (-not $NoPause) {
+    $answer = Read-Host '    是否现在重新打开 ZCode？[Y/N]'
+    if ($answer -match '^[Yy]') { Start-Process -FilePath $Exe }
+  }
 }
 
 function Show-Banner {
   Clear-Host
   Write-Host ''
-  Write-Host '  ZCode Token Stats 1.0.0' -ForegroundColor Cyan
+  Write-Host '  ZCode Token Stats 1.1.0' -ForegroundColor Cyan
   Write-Host '  ------------------------------------' -ForegroundColor DarkGray
   Write-Host '  Token / 速度 / 子代理用量' -ForegroundColor Gray
   Write-Host ''
@@ -302,6 +333,8 @@ try {
 
   if ($operation -eq 'check') {
     Invoke-Check $exe $asar
+  } elseif ($operation -eq 'ensure') {
+    Invoke-Ensure $exe $asar
   } else {
     Invoke-ApplyRemove $exe $asar $operation
   }

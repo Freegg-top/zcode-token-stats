@@ -45,7 +45,7 @@ const auto = require('./auto-patch.cjs');
 function createHelper(componentFile = './renderer-component.txt') {
   const version = require('./package.json').version;
   const template = fs.readFileSync(require.resolve(componentFile), 'utf8');
-  return `${createRuntime()}\n${template.replaceAll('__ZTS_VERSION__', version)}`;
+  return `${auto.HELPER_SENTINEL}\n${createRuntime()}\n${template.replaceAll('__ZTS_VERSION__', version)}`;
 }
 
 function buildPatch(source, options = {}) {
@@ -54,14 +54,17 @@ function buildPatch(source, options = {}) {
 
 function analyzePatch(source) {
   try {
-    if (source.includes('data-testid:`token-speed-indicator`')) return { compatible: true, installed: true };
+    if (source.includes('token-speed-indicator')) return { compatible: true, installed: true };
     const anchor = auto.analyze(source);
+    const helperPrefix = auto.helperPrefix(source);
     return {
-      compatible: true,
+      compatible: helperPrefix !== null,
       installed: false,
       component: anchor.componentName,
       callSites: anchor.callAnchors.length,
       aliases: anchor.aliases,
+      helperPrefix,
+      error: helperPrefix === null ? 'Every helper name prefix is already used in this bundle' : null,
     };
   } catch (error) {
     return { compatible: false, installed: source.includes('data-testid:`token-speed-indicator`'), error: error.message };

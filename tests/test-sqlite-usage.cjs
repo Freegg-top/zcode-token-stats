@@ -62,6 +62,10 @@ insert.run('s1', 't1', 'main_turn', 'completed', t(today), 1200, 1000, 100, 0, 4
 insert.run('s1', 't1', 'main_turn', 'completed', t(today) + 1, 800, 2000, 200, 100, 1200, 2200, 2500);
 insert.run('s2', 't2', 'subagent', 'completed', t(today) + 2, 400, 500, 50, 0, 100, 550, 500);
 insert.run('s1', 't0', 'main_turn', 'completed', t(yesterday), 600, 900, 90, 0, 300, 990, 700);
+// Odd values in a second project: cache read above input, NULL first-token time, negative counts.
+db.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?)').run('s3', null, 'C:/other', 'p2', 'Odd');
+insert.run('s3', 't3', 'subagent', 'completed', t(yesterday) + 3, null, 700, 0, 0, 900, 700, 0);
+insert.run('s3', 't3', 'main_turn', 'error', t(yesterday) + 4, -5, 0, 0, 0, 0, 0, 0);
 db.prepare('INSERT INTO turn_usage VALUES (?, ?, ?)').run('s1', 't1', 4000);
 db.prepare('INSERT INTO turn_usage VALUES (?, ?, ?)').run('s1', 't0', 700);
 db.prepare('INSERT INTO tool_usage VALUES (?, ?, ?)').run('s1', 'completed', 100);
@@ -102,6 +106,32 @@ assert.deepStrictEqual(usage.sessionActivity(reader, 's1'), {
 
 const todayRange = usage.localDayRange(today);
 assert.strictEqual(todayRange.end - todayRange.start, 24 * 60 * 60 * 1000);
+
+// The SQLite-side reduction must match the JavaScript one, odd rows included.
+const columns = 'session_id, turn_id, query_source, status, started_at, time_to_first_token_ms, input_tokens, output_tokens, reasoning_tokens, cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens';
+const allRows = reader.prepare(`SELECT ${columns} FROM model_usage`).all();
+assert.deepStrictEqual(usage.projectUsage(reader, 'C:/other'), usage.summarize(allRows.filter(row => row.session_id === 's3')));
+assert.deepStrictEqual(usage.todayUsage(reader, today), usage.summarize(allRows.filter(row => row.started_at >= t(today))));
+
+// Snapshots reuse the today/project totals until a usage row appears or the TTL passes.
+const first = usage.usageSnapshot(reader, 's1', today);
+assert.deepStrictEqual(first.project, project);
+assert.deepStrictEqual(first.today, day);
+assert.strictEqual(usage.usageSnapshot(reader, 's1', today).today, first.today);
+const writer = new DatabaseSync(dbPath);
+writer.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?)').run('s4', null, 'C:/project', 'p1', 'Late');
+writer.prepare(`INSERT INTO model_usage
+  (session_id, turn_id, query_source, status, started_at, input_tokens, output_tokens, computed_total_tokens)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run('s4', 't4', 'main_turn', 'completed', t(today) + 5, 10, 5, 15);
+writer.close();
+const afterRow = usage.usageSnapshot(reader, 's1', today);
+assert.notStrictEqual(afterRow.today, first.today, 'a new usage row must refresh the cached totals');
+assert.strictEqual(afterRow.today.total, day.total + 15);
+assert.strictEqual(afterRow.project.total, project.total + 15);
+assert.strictEqual(afterRow.sessionUsage.total, parent.total, "another session's row must not change this session");
+const later = new Date(today.getTime() + usage.SNAPSHOT_TTL_MS + 1);
+assert.notStrictEqual(usage.usageSnapshot(reader, 's1', later).today, afterRow.today, 'the TTL must expire the cached totals');
+assert.deepStrictEqual(usage.usageSnapshot(reader, 's1', later).today, afterRow.today);
 
 reader.close();
 fs.rmSync(dir, { recursive: true, force: true });

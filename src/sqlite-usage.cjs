@@ -10,6 +10,13 @@
 
 const { DatabaseSync } = require('node:sqlite');
 
+// "Today" and "project" totals cover every usage row in range, which on a large
+// database costs far more than the single-session queries. A snapshot reuses
+// them until a usage row is added or this interval elapses; the session numbers
+// are always recomputed.
+const SNAPSHOT_TTL_MS = 30_000;
+const snapshotCaches = new WeakMap();
+
 function integer(value) {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
@@ -65,6 +72,45 @@ function summarize(rows) {
   result.ttftSamples = ttftSamples;
   result.ttftMs = ttftSamples > 0 ? Math.round(ttftSum / ttftSamples) : null;
   return result;
+}
+
+// Same result as summarize(rows), reduced inside SQLite so a large range never
+// has to be materialised in JavaScript. `prefix` qualifies the usage columns
+// when the query joins another table.
+function aggregateSummary(db, prefix, from, where, params) {
+  const value = column => `MAX(CAST(COALESCE(${prefix}${column}, 0) AS INTEGER), 0)`;
+  const input = value('input_tokens');
+  const output = value('output_tokens');
+  const cacheRead = value('cache_read_input_tokens');
+  const cacheWrite = value('cache_creation_input_tokens');
+  const ttft = value('time_to_first_token_ms');
+  const row = db.prepare(`
+    SELECT COUNT(*) AS requests,
+           COALESCE(SUM(${input}), 0) AS input,
+           COALESCE(SUM(${output}), 0) AS output,
+           COALESCE(SUM(${cacheRead}), 0) AS cacheRead,
+           COALESCE(SUM(${cacheWrite}), 0) AS cacheWrite,
+           COALESCE(SUM(MAX(${input} - ${cacheRead} - ${cacheWrite}, 0)), 0) AS uncached,
+           COALESCE(SUM(CASE WHEN ${ttft} > 0 THEN ${ttft} ELSE 0 END), 0) AS ttftSum,
+           COALESCE(SUM(CASE WHEN ${ttft} > 0 THEN 1 ELSE 0 END), 0) AS ttftSamples
+    FROM ${from}
+    WHERE ${where}
+  `).get(...params);
+  const requests = integer(row.requests);
+  const inputTotal = integer(row.input);
+  const outputTotal = integer(row.output);
+  const ttftSamples = integer(row.ttftSamples);
+  return {
+    requests,
+    input: inputTotal,
+    output: outputTotal,
+    cacheRead: integer(row.cacheRead),
+    cacheWrite: integer(row.cacheWrite),
+    uncached: integer(row.uncached),
+    total: inputTotal + outputTotal,
+    ttftMs: ttftSamples > 0 ? Math.round(integer(row.ttftSum) / ttftSamples) : null,
+    ttftSamples,
+  };
 }
 
 function openDb(dbPath) {
@@ -140,31 +186,56 @@ function localDayRange(now = new Date()) {
 
 function todayUsage(db, now = new Date()) {
   const range = localDayRange(now);
-  return summarize(modelRows(db, 'started_at >= ? AND started_at < ?', [range.start, range.end]));
+  return aggregateSummary(db, '', 'model_usage', 'started_at >= ? AND started_at < ?', [range.start, range.end]);
 }
 
 function projectUsage(db, directory) {
-  const rows = db.prepare(`
-    SELECT mu.session_id, mu.turn_id, mu.query_source, mu.status, mu.started_at,
-           mu.time_to_first_token_ms, mu.input_tokens, mu.output_tokens,
-           mu.reasoning_tokens, mu.cache_creation_input_tokens,
-           mu.cache_read_input_tokens, mu.computed_total_tokens
-    FROM model_usage mu
-    JOIN session s ON s.id = mu.session_id
-    WHERE s.directory = ?
-    ORDER BY mu.started_at ASC, mu.id ASC
-  `).all(directory);
-  return summarize(rows);
+  return aggregateSummary(db, 'mu.', 'model_usage mu JOIN session s ON s.id = mu.session_id', 's.directory = ?', [directory]);
+}
+
+// New usage rows always take the greatest rowid, so one indexed lookup tells
+// whether anything was added since the last snapshot. An update to a row that
+// is already counted (a request finishing) is picked up by the TTL instead.
+function usageFingerprint(db) {
+  try {
+    return integer(db.prepare('SELECT MAX(rowid) AS last FROM model_usage').get()?.last);
+  } catch {
+    return null;
+  }
+}
+
+function scopedTotals(db, now, directory) {
+  let cache = snapshotCaches.get(db);
+  if (!cache) {
+    cache = { fingerprint: null, at: 0, dayStart: null, today: null, projects: new Map() };
+    snapshotCaches.set(db, cache);
+  }
+  const dayStart = localDayRange(now).start;
+  const fingerprint = usageFingerprint(db);
+  if (cache.fingerprint !== fingerprint || now.getTime() - cache.at >= SNAPSHOT_TTL_MS || cache.dayStart !== dayStart) {
+    cache.today = todayUsage(db, now);
+    cache.projects = new Map();
+    cache.fingerprint = fingerprint;
+    cache.at = now.getTime();
+    cache.dayStart = dayStart;
+  }
+  let project = null;
+  if (directory) {
+    if (!cache.projects.has(directory)) cache.projects.set(directory, projectUsage(db, directory));
+    project = cache.projects.get(directory);
+  }
+  return { today: cache.today, project };
 }
 
 function usageSnapshot(db, sessionId, now = new Date(), contextWindow = null) {
   const session = sessionUsage(db, sessionId, contextWindow);
+  const totals = scopedTotals(db, now, session.session?.directory);
   return {
     session: session.session,
     sessionUsage: session,
     activity: sessionActivity(db, sessionId),
-    today: todayUsage(db, now),
-    project: session.session?.directory ? projectUsage(db, session.session.directory) : null,
+    today: totals.today,
+    project: totals.project,
   };
 }
 
@@ -178,4 +249,5 @@ module.exports = {
   usageSnapshot,
   localDayRange,
   bucket,
+  SNAPSHOT_TTL_MS,
 };

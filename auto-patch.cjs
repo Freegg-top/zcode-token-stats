@@ -7,6 +7,13 @@ const PATCH_TEST_ID = 'token-speed-indicator';
 const SNAPSHOT_KEY = 'ztSnapshot';
 const COMPONENT_NAME = 'ZTP';
 const HELPER_PREFIX = 'function ZTN(value)';
+// First token of every injected helper block, so removal never depends on the
+// helper names below.
+const HELPER_SENTINEL = '/*zts-helper*/';
+// Helper functions are named ZT + one uppercase letter. A bundle may already use
+// one of those names, in which case the whole family moves to the first prefix
+// that is entirely unused.
+const HELPER_PREFIXES = ['ZT', 'ZQ', 'ZR', 'ZV', 'ZW', 'ZY', 'ZZ', 'QT', 'QS', 'QV', 'TK', 'TV'];
 
 function parse(source) {
   return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
@@ -141,6 +148,29 @@ function uniqueIdentifier(source, preferred) {
   return name;
 }
 
+function helperPrefix(source) {
+  return HELPER_PREFIXES.find(prefix => !new RegExp(`(?<![\\w$])${prefix}[A-Z](?![\\w$])`, 'u').test(source)) ?? null;
+}
+
+function renameHelper(text, prefix, aliases) {
+  if (prefix === 'ZT') return text;
+  const keep = new Set(aliases);
+  return text.replace(/(?<![\w$])ZT([A-Z])(?![\w$])/gu, (name, letter) => (keep.has(name) ? name : `${prefix}${letter}`));
+}
+
+function isPillId(node) {
+  if (node.type === 'TemplateLiteral') return node.quasis.length === 1 && node.quasis[0].value.cooked === PATCH_TEST_ID;
+  return (node.type === 'Literal' || node.type === 'StringLiteral') && node.value === PATCH_TEST_ID;
+}
+
+function pillComponent(ast) {
+  let pill = null;
+  walk(ast, null, node => {
+    if (!pill && isPillId(node)) pill = enclosingFunction(node);
+  });
+  return pill;
+}
+
 function jsxAlias(mount) {
   let callee = mount.callee;
   if (callee?.type === 'SequenceExpression') callee = callee.expressions.at(-1);
@@ -246,11 +276,15 @@ function renderHelper(template, aliases) {
 
 function build(source, helperTemplate) {
   if (source.includes(PATCH_TEST_ID)) throw new Error('Token/s patch is already present');
-  if (source.includes(HELPER_PREFIX) || source.includes(`function ${COMPONENT_NAME}(`)) {
+  if (source.includes(HELPER_SENTINEL) || source.includes(HELPER_PREFIX) || source.includes(`function ${COMPONENT_NAME}(`)) {
     throw new Error('Token/s helper names already exist in this bundle');
   }
   const anchor = analyze(source);
-  const helper = renderHelper(helperTemplate, anchor.aliases);
+  const prefix = helperPrefix(source);
+  if (!prefix) throw new Error('Every helper name prefix is already used in this bundle');
+  const aliases = Object.values(anchor.aliases);
+  const helper = renameHelper(renderHelper(helperTemplate, anchor.aliases), prefix, aliases);
+  const component = `${prefix}P`;
   const local = uniqueIdentifier(source, SNAPSHOT_KEY);
   const edits = [];
   const workspace = bindingName(anchor.params.get('workspacePath').value);
@@ -267,7 +301,7 @@ function build(source, helperTemplate) {
   edits.push({
     start: anchor.mount.end,
     end: anchor.mount.end,
-    text: `,(0,$.jsx)(${COMPONENT_NAME},{workspacePath:${workspace},workspaceIdentity:${identity},sessionId:${session},snapshot:${local}})`,
+    text: `,(0,$.jsx)(${component},{workspacePath:${workspace},workspaceIdentity:${identity},sessionId:${session},snapshot:${local}})`,
   });
   for (const site of anchor.callAnchors) {
     if (patternProperty(site.props, SNAPSHOT_KEY)) throw new Error('Composer call site already has the snapshot bridge prop');
@@ -288,10 +322,10 @@ function build(source, helperTemplate) {
   const verify = parse(text);
   const markers = findMarker(verify);
   if (markers.length !== 1) throw new Error('Automatic patch verification failed');
-  if (!text.includes(PATCH_TEST_ID) || !text.includes(`(0,$.jsx)(${COMPONENT_NAME},`)) {
+  if (!text.includes(PATCH_TEST_ID) || !text.includes(`(0,$.jsx)(${component},`)) {
     throw new Error('Automatic patch markers are missing');
   }
-  return { text, anchors: { componentName: anchor.componentName, mount: anchor.mount, calls: anchor.callAnchors.length } };
+  return { text, anchors: { componentName: anchor.componentName, mount: anchor.mount, calls: anchor.callAnchors.length, helperPrefix: prefix } };
 }
 
 function remove(source) {
@@ -302,11 +336,16 @@ function remove(source) {
   const fn = enclosingFunction(markers[0]);
   if (!fn) return null;
   const fnStart = declarationStart(fn);
-  const helperStart = source.indexOf(HELPER_PREFIX);
+  // The helper opens with its sentinel; builds older than the sentinel start with the runtime.
+  const sentinel = source.lastIndexOf(HELPER_SENTINEL, fnStart);
+  const helperStart = sentinel === -1 ? source.indexOf(HELPER_PREFIX) : sentinel;
+  // The component is whatever function renders the pill, whatever it was named.
+  const pill = pillComponent(ast);
+  const component = pill ? componentName(pill) : COMPONENT_NAME;
   const calls = [];
   walk(ast, null, node => {
     if (node.type === 'CallExpression' && node.arguments?.[0]?.type === 'Identifier'
-      && node.arguments[0].name === COMPONENT_NAME) calls.push(node);
+      && node.arguments[0].name === component) calls.push(node);
   });
   if (helperStart < 0 || helperStart >= fnStart || calls.length !== 1) {
     throw new Error('Cannot safely locate the automatic Token/s patch');
@@ -362,4 +401,4 @@ function removeProperty(source, property) {
   return { start, end, text: '' };
 }
 
-module.exports = { analyze, build, remove, parse, MARKER, SNAPSHOT_KEY, COMPONENT_NAME };
+module.exports = { analyze, build, remove, parse, helperPrefix, MARKER, SNAPSHOT_KEY, COMPONENT_NAME, HELPER_SENTINEL };

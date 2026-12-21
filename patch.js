@@ -121,6 +121,7 @@ async function main() {
         cliPatched: cliPatch.cliPatched(cliFile),
         autoAdaptable: current.support.compatible,
         component: current.support.component ?? null,
+        helperPrefix: current.support.helperPrefix ?? null,
         callSites: current.support.callSites ?? null,
         aliases: current.support.aliases ?? null,
         error: current.support.error ?? null,
