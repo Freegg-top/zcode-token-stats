@@ -25,5 +25,5 @@
 
 ## 发布资产
 
-- `Z-Code-Token-Stats-1.1.0-direct-win-x64.zip`
-- `Z-Code-Token-Stats-1.1.0-direct-win-x64.sha256.txt`
+- `ZCode-Token-Stats-1.1.0-direct-win-x64.zip`
+- `ZCode-Token-Stats-1.1.0-direct-win-x64.sha256.txt`
